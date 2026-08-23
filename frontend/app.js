@@ -1,4 +1,4 @@
-const API = "https://github-explorer-backend-rut5.onrender.com";
+const API = "https://github-explorer-backend-rut5.onrender.com/api";
 
 const SUGGESTIONS = [
   "How does this project work overall?",

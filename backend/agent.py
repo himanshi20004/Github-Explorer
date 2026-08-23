@@ -5,7 +5,7 @@ from langsmith import traceable
 from vector_store import RepoVectorStore
 
 groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
-MODEL = "llama-3.3-70b-versatile"
+MODEL = "llama-3.1-8b-instant"
 
 
 @traceable(name="repo_qa_agent")

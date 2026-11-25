@@ -1,5 +1,38 @@
 .env
+*.env.*
+!.env.example
+
+# Python
 backend/venv/
+venv/
 backend/__pycache__/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+.eggs/
+*.log
+
+# Node
 frontend/node_modules/
 frontend/dist/
+frontend/.next/
+frontend/.nuxt/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# FAISS index (large binary files)
+*.index

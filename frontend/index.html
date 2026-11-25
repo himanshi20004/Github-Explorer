@@ -1,23 +1,28 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>RepoMind — GitHub Repo Explainer</title>
+  <title>RepoMind — AI GitHub Explorer</title>
   <link rel="stylesheet" href="style.css" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <!-- Highlight.js for code syntax highlighting -->
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <!-- Highlight.js -->
+  <link id="hljs-theme" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css" />
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-  <!-- Marked.js for markdown rendering -->
+  <!-- Marked.js -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/9.1.6/marked.min.js"></script>
 </head>
 <body>
   <div class="app">
 
+    <!-- Mobile hamburger -->
+    <button class="hamburger" id="hamburger" onclick="toggleSidebar()" aria-label="Toggle sidebar">
+      <span></span><span></span><span></span>
+    </button>
+
     <!-- Sidebar -->
-    <aside class="sidebar">
+    <aside class="sidebar" id="sidebar">
       <div class="sidebar-header">
         <div class="logo">
           <span class="logo-icon">⬡</span>
@@ -28,11 +33,14 @@
 
       <div class="load-section">
         <label class="input-label">GitHub Repository URL</label>
-        <input id="repoUrl" type="text" class="url-input" placeholder="https://github.com/owner/repo" />
+        <input id="repoUrl" type="text" class="url-input"
+          placeholder="https://github.com/owner/repo"
+          onkeydown="if(event.key==='Enter') loadRepo()" />
         <button id="loadBtn" class="load-btn" onclick="loadRepo()">
           <span id="loadBtnText">Analyze Repository</span>
           <span id="loadSpinner" class="spinner hidden"></span>
         </button>
+        <div id="loadError" class="load-error hidden"></div>
       </div>
 
       <div id="repoInfo" class="repo-info hidden">
@@ -56,25 +64,32 @@
       </div>
 
       <div class="sidebar-footer">
-        <div class="powered-by">Powered by <strong>Groq</strong> · <strong>Gemini</strong> · <strong>FAISS</strong></div>
-        <div class="langsmith-badge"><span class="ls-dot"></span> LangSmith tracing active</div>
+        <button class="theme-toggle" onclick="toggleTheme()" id="themeBtn" title="Toggle dark/light mode">
+          <span id="themeIcon">☀️</span>
+          <span id="themeLabel">Light mode</span>
+        </button>
+        <div class="powered-by">Powered by <strong>Groq</strong> · <strong>Cohere</strong> · <strong>FAISS</strong></div>
       </div>
     </aside>
+
+    <!-- Sidebar overlay for mobile -->
+    <div class="sidebar-overlay hidden" id="sidebarOverlay" onclick="toggleSidebar()"></div>
 
     <!-- Main Chat -->
     <main class="main">
       <div class="chat-header">
         <div id="chatHeaderTitle" class="chat-title">Load a repository to begin</div>
+        <button class="clear-btn hidden" id="clearBtn" onclick="clearChat()" title="Clear chat">✕ Clear</button>
       </div>
 
       <div class="chat-area" id="chatArea">
         <div class="empty-state" id="emptyState">
           <div class="empty-icon">⬡</div>
           <h2>Paste a GitHub URL and hit Analyze</h2>
-          <p>RepoMind reads the entire codebase, indexes it semantically, and lets you ask any question about how it works.</p>
+          <p>RepoMind reads the entire codebase, indexes it semantically, and lets you ask anything about how it works.</p>
           <div class="empty-steps">
             <div class="step"><span class="step-num">1</span><span>Paste a public GitHub URL</span></div>
-            <div class="step"><span class="step-num">2</span><span>Wait while files are indexed</span></div>
+            <div class="step"><span class="step-num">2</span><span>Wait while up to 200 files are indexed</span></div>
             <div class="step"><span class="step-num">3</span><span>Ask anything about the code</span></div>
           </div>
         </div>
@@ -91,7 +106,7 @@
             disabled
             onkeydown="handleKey(event)"
           ></textarea>
-          <button id="askBtn" class="ask-btn" onclick="askQuestion()" disabled>
+          <button id="askBtn" class="ask-btn" onclick="askQuestion()" disabled title="Send (Enter)">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
               <line x1="22" y1="2" x2="11" y2="13"></line>
               <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>

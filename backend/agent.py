@@ -1,14 +1,34 @@
 import os
 import re
 from groq import Groq
-from langsmith import traceable
 from vector_store import RepoVectorStore
 
 groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
-MODEL = "llama-3.1-8b-instant"
+
+# llama-3.3-70b-versatile: free on Groq, much more capable than 8b
+MODEL = "llama-3.3-70b-versatile"
 
 
-@traceable(name="repo_qa_agent")
+def _clean_answer(text: str) -> str:
+    """Strip leaked thinking tags and ensure we start with a heading."""
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+    text = re.sub(
+        r"(Here'?s?\s+(a\s+)?thinking\s+process.*?(?=##))",
+        "", text, flags=re.DOTALL | re.IGNORECASE,
+    )
+    text = re.sub(
+        r"(\*{0,2}(Self-Correction|Output Generation|Proceeds?|Draft|Verification"
+        r"|Step \d|Note:|Wait,|Let me|I will|I'll ensure).*?\n)",
+        "", text, flags=re.IGNORECASE,
+    )
+    text = text.strip()
+    if not text.startswith("#"):
+        idx = text.find("##")
+        if idx != -1:
+            text = text[idx:]
+    return text
+
+
 def answer_question(
     question: str,
     vector_store: RepoVectorStore,
@@ -16,12 +36,13 @@ def answer_question(
     owner: str,
     repo: str,
 ) -> dict:
-    chunks = vector_store.search(question, k=6)
+    chunks = vector_store.search(question, k=8)
     context_parts = []
     sources = []
 
     for c in chunks:
-        context_parts.append(f"### {c['path']}\n```\n{c['content'][:800]}\n```")
+        # Include up to 1200 chars per chunk for richer context
+        context_parts.append(f"### {c['path']}\n```\n{c['content'][:1200]}\n```")
         if c["path"] not in sources:
             sources.append(c["path"])
 
@@ -56,7 +77,8 @@ EXTRA FORMATTING RULES:
 - Use **bold** for important terms.
 - Use `inline code` for ALL file names, function names, variables, class names.
 - Use bullet points for lists of 3+ items.
-- Keep sections tight — no padding sentences."""
+- Keep sections tight — no padding sentences.
+- If you cannot answer from the provided context, say so clearly."""
 
     user_prompt = f"""Question: {question}
 
@@ -72,54 +94,38 @@ Answer now. Start with ## Overview immediately. No thinking."""
             {"role": "user", "content": user_prompt},
         ],
         temperature=0.1,
-        max_tokens=1500,
-        
+        max_tokens=2000,
     )
 
     answer = response.choices[0].message.content
-
-    # Scrub any leaked thinking no matter what
-    answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.DOTALL)
-    answer = re.sub(
-        r"(Here'?s?\s+(a\s+)?thinking\s+process.*?(?=##))",
-        "", answer, flags=re.DOTALL | re.IGNORECASE
-    )
-    answer = re.sub(
-        r"(\*{0,2}(Self-Correction|Output Generation|Proceeds?|Draft|Verification"
-        r"|Step \d|Note:|Wait,|Let me|I will|I'll ensure).*?\n)",
-        "", answer, flags=re.IGNORECASE
-    )
-    answer = answer.strip()
-    if not answer.startswith("#"):
-        # Find first ## and slice from there
-        idx = answer.find("##")
-        if idx != -1:
-            answer = answer[idx:]
-
+    answer = _clean_answer(answer)
     return {"answer": answer, "sources": sources}
 
 
-@traceable(name="generate_repo_summary")
 def generate_repo_summary(files: list[dict], owner: str, repo: str) -> str:
-    priority_files = ["README.md", "readme.md", "package.json", "pyproject.toml",
-                      "setup.py", "main.py", "app.py", "index.js", "index.ts"]
+    """Generate a 3-sentence summary of the repository."""
+    priority_files = [
+        "README.md", "readme.md", "package.json", "pyproject.toml",
+        "setup.py", "main.py", "app.py", "index.js", "index.ts",
+        "Cargo.toml", "go.mod", "pom.xml", "build.gradle",
+    ]
 
     overview_content = []
     for fname in priority_files:
         for f in files:
             if f["path"].lower().endswith(fname.lower()) or f["path"] == fname:
-                overview_content.append(f"### {f['path']}\n{f['content'][:1000]}")
+                overview_content.append(f"### {f['path']}\n{f['content'][:1500]}")
                 break
 
-    file_list = "\n".join(f"- {p}" for p in [f["path"] for f in files][:60])
+    file_list = "\n".join(f"- {f['path']}" for f in files[:80])
 
     prompt = f"""Analyze this GitHub repository: {owner}/{repo}
 
-Files:
+Files present:
 {file_list}
 
-Key contents:
-{''.join(overview_content[:3000])}
+Key file contents:
+{''.join(overview_content[:4000])}
 
 Reply with ONLY 3 sentences. No preamble. No labels. Just the sentences.
 Cover: what it does, tech stack, architecture."""
@@ -128,7 +134,6 @@ Cover: what it does, tech stack, architecture."""
         model=MODEL,
         messages=[{"role": "user", "content": prompt}],
         temperature=0.0,
-        max_tokens=200,
-        
+        max_tokens=250,
     )
     return response.choices[0].message.content.strip()

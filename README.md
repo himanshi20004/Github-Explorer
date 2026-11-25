@@ -1,135 +1,126 @@
 # 🧠 RepoMind — AI-Powered GitHub Repo Explorer
 
-**Live Demo:** [Click here to view the app](https://github-explorer-bl8d.vercel.app/)
+**Live Demo:** [github-explorer-bl8d.vercel.app](https://github-explorer-bl8d.vercel.app/)
 
-RepoMind is a sleek, intelligent repository explorer that allows developers to paste any public GitHub repository URL and instantly analyze its architecture, file structures, and code logic using AI. Built with a pristine, high-contrast light workspace for ultimate code readability.
-
-<p align="center">
-  <img src="./assets/Screenshot 2026-06-23 120719.png" alt="RepoMind Dashboard Preview" width="100%">
-</p>
-
-
----
-
-## 🎯 System Architecture & Data Flow
-
-RepoMind seamlessly ingests, embeds, searches, and reasons over remote codebases. Here is the underlying architecture map showing how user queries are processed through embeddings, vector stores, and LLM orchestration layers:
-
-<p align="center">
-  <img src="./assets/Screenshot 2026-06-23 121117.png" alt="RepoMind System Flow Diagram" width="85%">
-</p>
+RepoMind is an intelligent repository explorer. Paste any public GitHub URL and instantly analyze its architecture, files, and code logic using AI — powered by **Groq (Llama 3.3 70B)**, **Cohere embeddings**, and **FAISS vector search**.
 
 ---
 
 ## ✨ Features
 
-* **Instant Repository Indexing:** Input a public GitHub URL to quickly map and parse project files.
-* **AI-Driven Code Analytics:** Ask deep contextual questions ("How does data flow?", "What are the core design patterns?").
-* **Dynamic Structural Overview:** Compiles directory trees and provides structural file role breakdowns cleanly.
-* **Trace-Enabled Observability:** Backed by LangSmith telemetry for reliable, optimized vector chunk retrievals.
+- 🗂 **Index up to 200 files** — parallelized fetching, far beyond the old 40-file cap
+- 🔍 **Semantic vector search** — Cohere `embed-english-v3.0` + FAISS inner-product index
+- 🤖 **Smart AI answers** — Groq `llama-3.3-70b-versatile` with structured markdown output
+- 🌙 **Dark / Light mode** — persisted in localStorage
+- 📋 **Copy code blocks** — one-click copy button on every code snippet
+- 📱 **Mobile responsive** — slide-in sidebar with hamburger menu
+- 🔁 **Retry logic** — rate-limit aware embedder with exponential back-off
+- 🛡 **Input validation** — URL checks, inline error messages (no more alert() spam)
+- 🌲 **Smart filtering** — ignores `node_modules`, `venv`, binaries, lock files automatically
 
 ---
 
-## 📸 Core Walkthrough
+## 🏗 Architecture
 
-### 1. Welcome & Entry Point
-When launching RepoMind, you are presented with a clean, distraction-free empty state prompting you to input a public GitHub repository path.
-
-<p align="center">
-  <img src="./assets/Screenshot 2026-06-23 121249.png" alt="Empty Landing State" width="90%">
-</p>
-
-### 2. Live Vector Indexing
-Once you hit analyze, RepoMind chunk-parses up to 150 project files, passes them through embedding models, and caches them to a local vector space.
-
-<p align="center">
-  <img src="./assets/Screenshot 2026-06-23 120623.png" alt="Indexing Modal State" width="50%">
-</p>
-
-### 3. Smart Code Mapping & Question Answering
-Once indexed, the assistant gives a high-level review of what the repository does and opens a conversational chat panel where file architectures are dynamically visualized.
-
-<p align="center">
-  <img src="./assets/Screenshot 2026-06-23 120738.png" alt="Structural Analysis Interaction" width="90%">
-</p>
+```
+GitHub URL
+    │
+    ▼
+[fetcher.py] ── Git Trees API ──► 200 files (parallel fetch, 10 workers)
+    │
+    ▼
+[vector_store.py] ── chunk_file() ──► FAISS IndexFlatIP
+    │                 embed_texts() (Cohere)
+    ▼
+[agent.py] ── vector_store.search(k=8) ──► Groq Llama 3.3 70B ──► Markdown answer
+    │
+    ▼
+[app.py] Flask REST API  ◄──► frontend (HTML/CSS/JS)
+```
 
 ---
 
-## 🛠️ Tech Stack
+## 🛠 Tech Stack
 
-* **Frontend:** React (v18+) & Vite
-* **Styling:** Custom Light CSS Variables & Tailwind CSS
-* **Core Agent Logic:** Python (LangChain / Custom RAG Orchestrator)
-* **Embeddings:** Gemini `embedding-001`
-* **Vector Index:** FAISS Vector Store (Cosine Similarity Tracking)
-* **Inference LLM:** Groq API Cloud (`Llama-3.3-70b-versatile`)
-* **Telemetry:** LangSmith Tracing Cloud
+| Layer | Technology |
+|-------|-----------|
+| Frontend | Vanilla HTML + CSS + JS (no build step) |
+| Backend | Python 3.11 · Flask · flask-cors |
+| LLM | Groq API — `llama-3.3-70b-versatile` (free tier) |
+| Embeddings | Cohere — `embed-english-v3.0` (free tier) |
+| Vector Store | FAISS `IndexFlatIP` (cosine similarity) |
+| Deployment | Render (backend) · Vercel / GitHub Pages (frontend) |
 
 ---
 
-## 📦 Local Installation & Setup
+## 📦 Local Setup
 
-Follow these precise sequential steps to configure and run both the AI engine backend and your user interface dashboard side-by-side.
-
-### 1. Global Project Initialization
-
-Clone the parent workspace repository and establish your target system configuration parameters file:
+### 1. Clone & configure
 
 ```bash
-git clone https://github.com/himanshi20084/Todo-list-website.git GITHUBEXPLORER
-cd GITHUBEXPLORER
-touch .env
+git clone https://github.com/himanshi20004/Github-Explorer.git
+cd Github-Explorer
+cp .env.example .env
+# Fill in your API keys in .env
 ```
 
-Open the `.env` file and supply your API keys:
-
-```env
-GROQ_API_KEY=your_groq_api_key_here
-GEMINI_API_KEY=your_gemini_api_key_here
-LANGCHAIN_TRACING_V2=true
-LANGCHAIN_API_KEY=your_langsmith_key_here
-```
-
-### 2. Backend Engine Server Setup
-
-Navigate to the backend, create a virtual environment, and start the server:
+### 2. Backend
 
 ```bash
 cd backend
 python -m venv venv
 
-# For Windows Shell:
+# Windows:
 .\venv\Scripts\activate
-
-# For Linux / MacOS Environments:
+# macOS/Linux:
 source venv/bin/activate
 
 pip install -r requirements.txt
-python app.py
+python app.py          # starts on http://localhost:5000
 ```
+
+### 3. Frontend
+
+Open `frontend/index.html` directly in your browser — **no build step needed**.
+
+The frontend auto-connects to the Render backend. To use your local backend, open the browser console and run:
+
+```js
+localStorage.setItem("repomind_api", "http://localhost:5000/api")
+```
+
+Then refresh the page.
 
 ---
 
 ## 📂 Project Structure
 
 ```
-GITHUBEXPLORER/
-├── assets/                 # Storage framework for system interface walkthrough images
+GithubExplorer/
 ├── backend/
-│   ├── agent.py            # Natural language processing orchestration module
-│   ├── app.py              # Server network endpoints initialization routing controller
-│   ├── embedder.py         # Code structural context token vectorization engine via Gemini
-│   ├── fetcher.py          # GitHub raw file extraction engine framework mechanics
-│   ├── vector_store.py     # Clean FAISS index storage matrix data manager system
-│   └── requirements.txt    # Mandatory operational Python dependency tracking map
+│   ├── app.py           # Flask API (thread-safe per-session storage)
+│   ├── agent.py         # Groq LLM orchestration
+│   ├── fetcher.py       # Parallel GitHub file fetcher (up to 200 files)
+│   ├── embedder.py      # Cohere embeddings with retry logic
+│   ├── vector_store.py  # FAISS index with diversity-aware search
+│   └── requirements.txt
 ├── frontend/
-│   ├── index.html          # Main application skeleton template structure shell
-│   ├── tailwind.config.js  # Framework styling configuration parameters script rules
-│   ├── package.json        # Node component tracking registry and build operational commands
-│   └── src/
-│       ├── main.jsx        # Structural React DOM portal engine mounting initializer
-│       ├── App.jsx         # Component container rendering block template
-│       └── style.css       # Deep customized ergonomic light scheme structural variables
-├── .env                    # System global infrastructure key vector token configuration file
-└── README.md               # Product installation manuals and platform operational maps
+│   ├── index.html       # App shell (dark/light mode, mobile)
+│   ├── app.js           # UI logic (copy buttons, theme toggle, error handling)
+│   └── style.css        # CSS variables for dark/light themes + responsive layout
+├── .env.example         # Template — copy to .env and fill in keys
+├── .gitignore
+└── README.md
 ```
+
+---
+
+## 🔑 Required API Keys (all free tiers)
+
+| Key | Where to get |
+|-----|-------------|
+| `GROQ_API_KEY` | [console.groq.com](https://console.groq.com) |
+| `COHERE_API_KEY` | [dashboard.cohere.com](https://dashboard.cohere.com) |
+| `GITHUB_TOKEN` | [github.com/settings/tokens](https://github.com/settings/tokens) — optional, for higher rate limits |
+
+> **Security:** Never commit your `.env` file. It is in `.gitignore` by default.

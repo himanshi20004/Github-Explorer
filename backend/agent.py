@@ -6,7 +6,7 @@ from vector_store import RepoVectorStore
 groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 
 # llama-3.3-70b-versatile: free on Groq, much more capable than 8b
-MODEL = "llama-3.3-70b-versatile"
+MODEL = "openai/gpt-oss-120b"
 
 
 def _clean_answer(text: str) -> str:

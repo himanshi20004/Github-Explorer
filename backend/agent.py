@@ -5,7 +5,6 @@ from vector_store import RepoVectorStore
 
 groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 
-# llama-3.3-70b-versatile: free on Groq, much more capable than 8b
 MODEL = "openai/gpt-oss-120b"
 
 
@@ -41,8 +40,10 @@ def answer_question(
     sources = []
 
     for c in chunks:
-        # Include up to 1200 chars per chunk for richer context
-        context_parts.append(f"### {c['path']}\n```\n{c['content'][:1200]}\n```")
+        line_info = ""
+        if c.get("start_line") and c.get("end_line"):
+            line_info = f" (L{c['start_line']}-L{c['end_line']})"
+        context_parts.append(f"### {c['path']}{line_info}\n```\n{c['content'][:1200]}\n```")
         if c["path"] not in sources:
             sources.append(c["path"])
 
@@ -95,9 +96,10 @@ Answer now. Start with ## Overview immediately. No thinking."""
         ],
         temperature=0.1,
         max_tokens=2000,
+        reasoning_effort="low",
     )
 
-    answer = response.choices[0].message.content
+    answer = response.choices[0].message.content or ""
     answer = _clean_answer(answer)
     return {"answer": answer, "sources": sources}
 
@@ -134,6 +136,7 @@ Cover: what it does, tech stack, architecture."""
         model=MODEL,
         messages=[{"role": "user", "content": prompt}],
         temperature=0.0,
-        max_tokens=250,
+        max_tokens=300,
+        reasoning_effort="low",
     )
-    return response.choices[0].message.content.strip()
+    return (response.choices[0].message.content or "").strip()

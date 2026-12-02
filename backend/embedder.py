@@ -32,6 +32,8 @@ def embed_texts(texts: list[str], task_type: str = "search_document") -> np.ndar
                 wait = 2 ** attempt
                 print(f"[Embedder] Rate limited — waiting {wait}s (attempt {attempt})")
                 time.sleep(wait)
+                if attempt == MAX_RETRIES:
+                    all_embeddings.extend([[0.0] * EMBED_DIM] * len(batch))
             except Exception as e:
                 print(f"[Embedder] Error on batch {i // BATCH_SIZE}: {e}")
                 if attempt == MAX_RETRIES:

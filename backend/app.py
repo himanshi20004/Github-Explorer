@@ -327,11 +327,13 @@ def ask_stream():
                 elif ev_type == "token":
                     yield f"data: {json.dumps({'type': 'token', 'token': payload})}\n\n"
                 elif ev_type == "done":
+                    ans = payload["answer"] if isinstance(payload, dict) else payload
+                    final_sources = payload.get("sources") if isinstance(payload, dict) else None
                     sess["history"].append({"role": "user", "content": question})
-                    sess["history"].append({"role": "assistant", "content": payload})
+                    sess["history"].append({"role": "assistant", "content": ans})
                     if len(sess["history"]) > MAX_HISTORY_MESSAGES:
                         sess["history"] = sess["history"][-MAX_HISTORY_MESSAGES:]
-                    yield f"data: {json.dumps({'type': 'done', 'answer': payload})}\n\n"
+                    yield f"data: {json.dumps({'type': 'done', 'answer': ans, 'sources': final_sources})}\n\n"
         except Exception as e:
             print(f"[Error /api/ask/stream] {e}")
             yield f"data: {json.dumps({'type': 'error', 'error': str(e)})}\n\n"

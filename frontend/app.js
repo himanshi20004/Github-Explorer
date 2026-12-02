@@ -222,11 +222,12 @@ async function askQuestion() {
           scrollChat();
         } else if (ev.type === "done") {
           const finalAnswer = ev.answer || fullText;
+          const finalSources = Array.isArray(ev.sources) ? ev.sources : sources;
           if (!msgObj) {
             thinkingEl.remove();
-            addAIMessage(finalAnswer, sources);
+            addAIMessage(finalAnswer, finalSources);
           } else {
-            finalizeStreamingAIMessage(msgObj, finalAnswer, sources);
+            finalizeStreamingAIMessage(msgObj, finalAnswer, finalSources);
           }
         } else if (ev.type === "error") {
           throw new Error(ev.error || "Streaming error");

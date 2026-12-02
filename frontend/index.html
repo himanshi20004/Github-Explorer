@@ -12,6 +12,8 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
   <!-- Marked.js -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/9.1.6/marked.min.js"></script>
+  <!-- Mermaid.js for architecture diagrams -->
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
 </head>
 <body>
   <div class="app">
@@ -35,6 +37,9 @@
         <label class="input-label">GitHub Repository URL</label>
         <input id="repoUrl" type="text" class="url-input"
           placeholder="https://github.com/owner/repo"
+          onkeydown="if(event.key==='Enter') loadRepo()" />
+        <input id="repoBranch" type="text" class="url-input"
+          placeholder="Branch (optional, default: repo default)"
           onkeydown="if(event.key==='Enter') loadRepo()" />
         <button id="loadBtn" class="load-btn" onclick="loadRepo()">
           <span id="loadBtnText">Analyze Repository</span>
@@ -79,7 +84,10 @@
     <main class="main">
       <div class="chat-header">
         <div id="chatHeaderTitle" class="chat-title">Load a repository to begin</div>
-        <button class="clear-btn hidden" id="clearBtn" onclick="clearChat()" title="Clear chat">✕ Clear</button>
+        <div class="header-actions">
+          <button class="clear-btn hidden" id="exportBtn" onclick="exportChat()" title="Export conversation as Markdown">⬇ Export .md</button>
+          <button class="clear-btn hidden" id="clearBtn" onclick="clearChat()" title="Clear chat">✕ Clear</button>
+        </div>
       </div>
 
       <div class="chat-area" id="chatArea">

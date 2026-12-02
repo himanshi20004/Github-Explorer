@@ -19,8 +19,12 @@ const SUGGESTIONS = [
 
 let repoLoaded = false;
 let currentRepoLabel = "";
+let currentOwner = "";
+let currentRepo = "";
+let currentBranch = "main";
+let currentRepoUrl = "";
 let messageCount = 0;
-let chatHistory = []; // used for Markdown export
+let chatHistory = []; // used for Markdown export & localStorage persistence
 
 // ── Marked configuration ───────────────────────────────────────────────────
 const renderer = new marked.Renderer();
@@ -89,6 +93,10 @@ async function loadRepo() {
     if (!res.ok || data.error) throw new Error(data.error || "Failed to load repository");
 
     const branchLabel = data.branch ? ` (${data.branch})` : "";
+    currentOwner = data.owner;
+    currentRepo = data.repo;
+    currentBranch = data.branch || "main";
+    currentRepoUrl = url;
     currentRepoLabel = `${data.owner}/${data.repo}${branchLabel}`;
 
     // Populate sidebar
@@ -135,6 +143,7 @@ async function loadRepo() {
           ? " (incremental update)"
           : "";
     addSysMsg(`✓ ${data.files_indexed} files indexed${modeNote}. Ask me anything about ${currentRepoLabel}!`);
+    saveRepoToStorage(data);
   } catch (err) {
     hideOverlay();
     if (err.name === "AbortError") {
@@ -150,7 +159,7 @@ async function loadRepo() {
   
 }
 
-// ── Ask Question ──────────────────────────────────────────────────────────
+// ── Ask Question (SSE Streaming with /api/ask fallback) ───────────────────
 async function askQuestion() {
   const input = document.getElementById("questionInput");
   const question = input.value.trim();
@@ -164,15 +173,66 @@ async function askQuestion() {
   messageCount++;
 
   try {
-    const res = await fetch(`${API}/ask`, {
+    const res = await fetch(`${API}/ask/stream`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ question, session_id: SESSION_ID }),
     });
-    const data = await res.json();
-    thinkingEl.remove();
-    if (!res.ok || data.error) throw new Error(data.error || "Failed to get answer");
-    addAIMessage(data.answer, data.sources);
+
+    if (!res.ok || !res.body) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.error || `HTTP ${res.status}`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let sources = [];
+    let fullText = "";
+    let msgObj = null;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+
+      for (const line of lines) {
+        if (!line.startsWith("data: ")) continue;
+        const raw = line.slice(6).trim();
+        if (!raw) continue;
+        let ev;
+        try {
+          ev = JSON.parse(raw);
+        } catch {
+          continue;
+        }
+
+        if (ev.type === "sources") {
+          sources = ev.sources || [];
+        } else if (ev.type === "token") {
+          if (!msgObj) {
+            thinkingEl.remove();
+            msgObj = createStreamingAIMessage();
+          }
+          fullText += ev.token;
+          msgObj.bodyEl.innerHTML = marked.parse(fullText);
+          scrollChat();
+        } else if (ev.type === "done") {
+          const finalAnswer = ev.answer || fullText;
+          if (!msgObj) {
+            thinkingEl.remove();
+            addAIMessage(finalAnswer, sources);
+          } else {
+            finalizeStreamingAIMessage(msgObj, finalAnswer, sources);
+          }
+        } else if (ev.type === "error") {
+          throw new Error(ev.error || "Streaming error");
+        }
+      }
+    }
   } catch (err) {
     thinkingEl.remove();
     addAIMessage(`**Error:** ${err.message}\n\nPlease try again.`, []);
@@ -234,8 +294,9 @@ function exportChat() {
 }
 
 // ── Message builders ──────────────────────────────────────────────────────
-function addUserMessage(text) {
+function addUserMessage(text, skipSave = false) {
   chatHistory.push({ role: "user", text });
+  if (!skipSave) saveChatHistoryToStorage();
   const msgs = document.getElementById("messages");
   const el = document.createElement("div");
   el.className = "message";
@@ -250,31 +311,63 @@ function addUserMessage(text) {
   scrollChat();
 }
 
-function addAIMessage(text, sources) {
+function createStreamingAIMessage() {
+  const msgs = document.getElementById("messages");
+  const el = document.createElement("div");
+  el.className = "message";
+  el.innerHTML = `
+    <div class="msg-header">
+      <div class="msg-avatar ai">AI</div>
+      <span class="msg-role">RepoMind</span>
+    </div>
+    <div class="msg-body markdown-body"></div>
+  `;
+  msgs.appendChild(el);
+  return { rootEl: el, bodyEl: el.querySelector(".msg-body") };
+}
+
+function finalizeStreamingAIMessage(msgObj, text, sources) {
   chatHistory.push({ role: "assistant", text, sources });
+  saveChatHistoryToStorage();
+  msgObj.bodyEl.innerHTML = marked.parse(text);
+  const sourcesHtml = buildSourcesHtml(sources);
+  if (sourcesHtml) {
+    msgObj.rootEl.insertAdjacentHTML("beforeend", sourcesHtml);
+  }
+  if (window.mermaid) {
+    renderMermaidBlocks(msgObj.rootEl);
+  }
+  scrollChat();
+}
+
+function buildSourcesHtml(sources) {
+  if (!sources || !sources.length) return "";
+  const chips = sources
+    .map((s) => {
+      const path = typeof s === "string" ? s : s.path;
+      const start = typeof s === "string" ? 1 : s.start_line || 1;
+      const end = typeof s === "string" ? 1 : s.end_line || start;
+      const label =
+        typeof s === "string"
+          ? s
+          : s.start_line && s.end_line
+            ? `${path}:L${start}-L${end}`
+            : path;
+      return `<button class="source-chip" onclick="openSourceViewer('${escHtml(path)}', ${start}, ${end})" title="Click to inspect code">${escHtml(label)}</button>`;
+    })
+    .join("");
+  return `<div class="sources-row"><span class="sources-label">Referenced files:</span>${chips}</div>`;
+}
+
+function addAIMessage(text, sources, skipSave = false) {
+  chatHistory.push({ role: "assistant", text, sources });
+  if (!skipSave) saveChatHistoryToStorage();
   const msgs = document.getElementById("messages");
   const el = document.createElement("div");
   el.className = "message";
 
   const rendered = marked.parse(text);
-
-  const sourcesHtml =
-    sources && sources.length
-      ? `<div class="sources-row">
-           <span class="sources-label">Referenced files:</span>
-           ${sources
-             .map((s) => {
-               const label =
-                 typeof s === "string"
-                   ? s
-                   : s.start_line && s.end_line
-                     ? `${s.path}:L${s.start_line}-L${s.end_line}`
-                     : s.path;
-               return `<span class="source-chip">${escHtml(label)}</span>`;
-             })
-             .join("")}
-         </div>`
-      : "";
+  const sourcesHtml = buildSourcesHtml(sources);
 
   el.innerHTML = `
     <div class="msg-header">
@@ -419,7 +512,7 @@ function closeSidebarOnMobile() {
   }
 }
 
-// ── Loading overlay ───────────────────────────────────────────────────────
+// ── Loading overlay (Real backend progress polling) ───────────────────────
 function showOverlay() {
   const overlay = document.createElement("div");
   overlay.id = "loadOverlay";
@@ -428,36 +521,162 @@ function showOverlay() {
     <div class="load-card">
       <div class="load-icon">⬡</div>
       <h3>Indexing Repository</h3>
-      <p id="overlayMsg">Fetching files, generating embeddings<br>and building vector index…</p>
-      <div class="progress-bar-bg"><div class="progress-bar"></div></div>
-      <p class="overlay-hint">This takes 30–120 seconds for large repos.<br>Render free tier may need a 30s warm-up.</p>
+      <p id="overlayMsg">Connecting to backend…</p>
+      <div class="progress-bar-bg"><div class="progress-bar" id="overlayProgressBar"></div></div>
+      <p class="overlay-hint" id="overlayDetail">Render free tier may take ~30s on cold start</p>
     </div>
   `;
   document.body.appendChild(overlay);
 
-  // Animated status messages
-  const messages = [
-    "Fetching file tree from GitHub…",
-    "Downloading source files in parallel…",
-    "Chunking code into semantic segments…",
-    "Generating embeddings with Cohere…",
-    "Building FAISS vector index…",
-    "Generating repository summary…",
-    "Almost there…",
-  ];
-  let i = 0;
-  window._overlayInterval = setInterval(() => {
-    const p = document.getElementById("overlayMsg");
-    if (p && i < messages.length) {
-      p.textContent = messages[i++];
+  window._overlayInterval = setInterval(async () => {
+    try {
+      const res = await fetch(`${API}/progress?session_id=${encodeURIComponent(SESSION_ID)}`);
+      if (!res.ok) return;
+      const p = await res.json();
+      const msgEl = document.getElementById("overlayMsg");
+      const barEl = document.getElementById("overlayProgressBar");
+      const detEl = document.getElementById("overlayDetail");
+      if (msgEl && p.stage) msgEl.textContent = p.stage;
+      if (barEl && typeof p.pct === "number") barEl.style.width = `${Math.max(5, Math.min(100, p.pct))}%`;
+      if (detEl && p.detail) detEl.textContent = p.detail;
+    } catch {
+      // ignore transient poll errors during cold start
     }
-  }, 8000);
+  }, 900);
 }
 
 function hideOverlay() {
   clearInterval(window._overlayInterval);
   const el = document.getElementById("loadOverlay");
   if (el) el.remove();
+}
+
+// ── Clickable Source Code Viewer Drawer ───────────────────────────────────
+async function openSourceViewer(path, startLine = 1, endLine = 1) {
+  if (!currentOwner || !currentRepo) return;
+  const drawer = document.getElementById("codeDrawer");
+  const overlay = document.getElementById("codeDrawerOverlay");
+  const body = document.getElementById("codeDrawerBody");
+
+  document.getElementById("drawerFilePath").textContent = path;
+  document.getElementById("drawerLineBadge").textContent = `L${startLine}-L${endLine}`;
+  body.innerHTML = `<div class="drawer-loading">Loading ${escHtml(path)}…</div>`;
+  drawer.classList.remove("hidden");
+  overlay.classList.remove("hidden");
+
+  try {
+    const rawUrl = `https://raw.githubusercontent.com/${currentOwner}/${currentRepo}/${currentBranch}/${path}`;
+    const res = await fetch(rawUrl);
+    if (!res.ok) throw new Error(`Could not fetch file (HTTP ${res.status})`);
+    const text = await res.text();
+    const lines = text.split("\n");
+
+    body.innerHTML = lines
+      .map((line, i) => {
+        const ln = i + 1;
+        const hl = ln >= startLine && ln <= endLine ? " highlight-line" : "";
+        return `<div class="code-line${hl}" id="drawer-line-${ln}"><span class="line-num">${ln}</span><span class="line-code">${escHtml(line)}</span></div>`;
+      })
+      .join("");
+
+    const target = document.getElementById(`drawer-line-${startLine}`);
+    if (target) target.scrollIntoView({ block: "center", behavior: "smooth" });
+  } catch (err) {
+    body.innerHTML = `<div class="drawer-loading">Error: ${escHtml(err.message)}</div>`;
+  }
+}
+
+function closeCodeDrawer() {
+  document.getElementById("codeDrawer").classList.add("hidden");
+  document.getElementById("codeDrawerOverlay").classList.add("hidden");
+}
+
+// ── Persistent Chat & Repo History (localStorage) ─────────────────────────
+const STORAGE_KEY = "repomind_saved_chats";
+
+function _getSavedChats() {
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+  } catch {
+    return {};
+  }
+}
+
+function saveRepoToStorage(data) {
+  const chats = _getSavedChats();
+  const key = `${data.owner}/${data.repo}@${data.branch || "main"}`;
+  chats[key] = {
+    key,
+    url: currentRepoUrl,
+    owner: data.owner,
+    repo: data.repo,
+    branch: data.branch || "main",
+    summary: data.summary,
+    files_indexed: data.files_indexed,
+    messages: chatHistory,
+    updatedAt: Date.now(),
+  };
+  // Keep at most 8 recent repos
+  const sorted = Object.values(chats).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 8);
+  const trimmed = {};
+  for (const item of sorted) trimmed[item.key] = item;
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
+  renderRecentRepos();
+}
+
+function saveChatHistoryToStorage() {
+  if (!currentOwner || !currentRepo) return;
+  const chats = _getSavedChats();
+  const key = `${currentOwner}/${currentRepo}@${currentBranch}`;
+  if (!chats[key]) return;
+  chats[key].messages = chatHistory;
+  chats[key].updatedAt = Date.now();
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(chats));
+}
+
+function renderRecentRepos() {
+  const chats = Object.values(_getSavedChats()).sort((a, b) => b.updatedAt - a.updatedAt);
+  const section = document.getElementById("recentSection");
+  const list = document.getElementById("recentList");
+  if (!chats.length) {
+    section.classList.add("hidden");
+    return;
+  }
+  section.classList.remove("hidden");
+  list.innerHTML = "";
+  for (const item of chats) {
+    const btn = document.createElement("button");
+    btn.className = "sq-item";
+    btn.textContent = `${item.owner}/${item.repo} (${item.branch})`;
+    btn.title = "Restore saved conversation & re-index";
+    btn.onclick = () => restoreSavedRepo(item);
+    list.appendChild(btn);
+  }
+}
+
+function restoreSavedRepo(item) {
+  document.getElementById("repoUrl").value = item.url || `https://github.com/${item.owner}/${item.repo}`;
+  document.getElementById("repoBranch").value = item.branch || "";
+  document.getElementById("messages").innerHTML = "";
+  chatHistory = [];
+
+  currentOwner = item.owner;
+  currentRepo = item.repo;
+  currentBranch = item.branch || "main";
+  currentRepoUrl = item.url || "";
+  currentRepoLabel = `${item.owner}/${item.repo} (${currentBranch})`;
+
+  document.getElementById("emptyState").classList.add("hidden");
+  document.getElementById("clearBtn").classList.remove("hidden");
+  document.getElementById("exportBtn").classList.remove("hidden");
+  document.getElementById("chatHeaderTitle").textContent = `${currentRepoLabel} (saved history)`;
+
+  for (const m of item.messages || []) {
+    if (m.role === "user") addUserMessage(m.text, true);
+    else addAIMessage(m.text, m.sources || [], true);
+  }
+  addSysMsg("Restored saved chat. Click 'Analyze Repository' to ask new questions.");
+  closeSidebarOnMobile();
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────
@@ -512,4 +731,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // Auto-resize textarea
   const ta = document.getElementById("questionInput");
   ta.addEventListener("input", () => autoResize(ta));
+
+  // Render saved recent repositories
+  renderRecentRepos();
 });

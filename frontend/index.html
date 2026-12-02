@@ -68,6 +68,11 @@
         <div class="sq-list" id="sqList"></div>
       </div>
 
+      <div class="recent-repos hidden" id="recentSection">
+        <div class="sq-label">Recent repositories</div>
+        <div class="sq-list" id="recentList"></div>
+      </div>
+
       <div class="sidebar-footer">
         <button class="theme-toggle" onclick="toggleTheme()" id="themeBtn" title="Toggle dark/light mode">
           <span id="themeIcon">☀️</span>
@@ -125,6 +130,21 @@
       </div>
     </main>
   </div>
+
+  <!-- Code Viewer Drawer -->
+  <div class="code-drawer-overlay hidden" id="codeDrawerOverlay" onclick="closeCodeDrawer()"></div>
+  <aside class="code-drawer hidden" id="codeDrawer">
+    <div class="code-drawer-header">
+      <div class="code-drawer-title">
+        <span id="drawerFilePath">file.py</span>
+        <span id="drawerLineBadge" class="drawer-line-badge"></span>
+      </div>
+      <button class="clear-btn" onclick="closeCodeDrawer()">✕ Close</button>
+    </div>
+    <div class="code-drawer-body" id="codeDrawerBody">
+      <div class="drawer-loading">Loading source file…</div>
+    </div>
+  </aside>
 
   <script src="app.js"></script>
 </body>

@@ -9,10 +9,12 @@ Run from backend/:
     python eval_rag.py
 """
 
+import json
 import os
 import time
+from datetime import datetime, timezone
+from bm25 import BM25Index, tokenize_code
 from chunker import _chunk_lines, chunk_file
-from vector_store import BM25Index, tokenize_code
 
 EVAL_DATASET = [
     ("How are GitHub URLs validated and parsed?", ["backend/fetcher.py"]),
@@ -132,6 +134,38 @@ def main():
             f"{r['name']:<42} {r['chunks']:>6} "
             f"{r['recall@5']:>7.3f} {r['recall@8']:>7.3f} {r['mrr']:>7.3f} {r['avg_ms']:>7.2f}"
         )
+
+    out_dir = os.path.dirname(__file__)
+    json_path = os.path.join(out_dir, "eval_results.json")
+    md_path = os.path.join(out_dir, "eval_results.md")
+
+    payload = {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "files_evaluated": len(files),
+        "queries_evaluated": len(EVAL_DATASET),
+        "results": results,
+    }
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+
+    md_lines = [
+        "# RepoMind RAG Evaluation Results",
+        "",
+        f"- **Files evaluated:** {len(files)}",
+        f"- **Queries evaluated:** {len(EVAL_DATASET)}",
+        f"- **Generated at:** `{payload['generated_at']}`",
+        "",
+        "| Pipeline | Chunks | Recall@5 | Recall@8 | MRR | Avg Latency (ms) |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+    for r in results:
+        md_lines.append(
+            f"| {r['name']} | {r['chunks']} | {r['recall@5']:.3f} | {r['recall@8']:.3f} | {r['mrr']:.3f} | {r['avg_ms']:.2f} |"
+        )
+    with open(md_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(md_lines) + "\n")
+
+    print(f"\nSaved reports to:\n  - {json_path}\n  - {md_path}")
 
 
 if __name__ == "__main__":

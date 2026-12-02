@@ -1,0 +1,23 @@
+{
+  "generated_at": "2026-12-02T10:11:01.791461+00:00",
+  "files_evaluated": 11,
+  "queries_evaluated": 12,
+  "results": [
+    {
+      "name": "Baseline (Line chunking + BM25)",
+      "chunks": 29,
+      "recall@5": 0.9583333333333334,
+      "recall@8": 0.9583333333333334,
+      "mrr": 0.9166666666666666,
+      "avg_ms": 0.04947499958992315
+    },
+    {
+      "name": "AST + Contextual + BM25 + Symbol Rerank",
+      "chunks": 33,
+      "recall@5": 0.9583333333333334,
+      "recall@8": 0.9583333333333334,
+      "mrr": 0.9583333333333334,
+      "avg_ms": 0.38219166769219254
+    }
+  ]
+}

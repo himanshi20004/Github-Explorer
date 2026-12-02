@@ -1,23 +1,52 @@
 {
-  "generated_at": "2026-12-02T10:11:01.791461+00:00",
+  "generated_at": "2026-12-02T10:54:27.972215+00:00",
   "files_evaluated": 11,
-  "queries_evaluated": 12,
+  "queries_evaluated": 16,
   "results": [
     {
-      "name": "Baseline (Line chunking + BM25)",
-      "chunks": 29,
-      "recall@5": 0.9583333333333334,
-      "recall@8": 0.9583333333333334,
-      "mrr": 0.9166666666666666,
-      "avg_ms": 0.04947499958992315
+      "name": "1. Baseline (Line chunking + BM25)",
+      "chunks": 37,
+      "recall@1": 0.71875,
+      "recall@3": 0.9375,
+      "recall@5": 0.9375,
+      "mrr": 0.90625,
+      "avg_ms": 0.07651249961782014
     },
     {
-      "name": "AST + Contextual + BM25 + Symbol Rerank",
-      "chunks": 33,
-      "recall@5": 0.9583333333333334,
-      "recall@8": 0.9583333333333334,
-      "mrr": 0.9583333333333334,
-      "avg_ms": 0.38219166769219254
+      "name": "2. + AST / Structural Chunking",
+      "chunks": 39,
+      "recall@1": 0.78125,
+      "recall@3": 0.9375,
+      "recall@5": 0.96875,
+      "mrr": 0.9375,
+      "avg_ms": 0.10449374985910254
+    },
+    {
+      "name": "3. + Contextual Retrieval Headers",
+      "chunks": 39,
+      "recall@1": 0.75,
+      "recall@3": 0.9375,
+      "recall@5": 0.96875,
+      "mrr": 0.9375,
+      "avg_ms": 0.10459999975864775
+    },
+    {
+      "name": "4. + Symbol & Path Reranking",
+      "chunks": 39,
+      "recall@1": 0.875,
+      "recall@3": 0.9375,
+      "recall@5": 0.9375,
+      "mrr": 1.0,
+      "avg_ms": 0.4556187495836639
+    },
+    {
+      "name": "5. + Multi-Hop Code Tracing (Full)",
+      "chunks": 39,
+      "recall@1": 0.875,
+      "recall@3": 0.9375,
+      "recall@5": 0.9375,
+      "mrr": 1.0,
+      "avg_ms": 0.714175000666728
     }
   ]
 }

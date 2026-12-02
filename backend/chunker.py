@@ -3,7 +3,6 @@ import os
 import re
 
 
-# Languages handled by the brace/declaration structural chunker
 STRUCTURAL_EXTENSIONS = {
     ".js", ".jsx", ".mjs", ".cjs",
     ".ts", ".tsx",
@@ -12,7 +11,19 @@ STRUCTURAL_EXTENSIONS = {
     ".php", ".rb", ".swift",
 }
 
-# Regex matching top-level / block-starting declarations across C-like & scripting languages
+LANGUAGE_MAP = {
+    ".py": "python",
+    ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript",
+    ".ts": "typescript", ".tsx": "typescript",
+    ".java": "java", ".kt": "kotlin", ".scala": "scala",
+    ".go": "go", ".rs": "rust",
+    ".c": "c", ".h": "c", ".cpp": "cpp", ".cc": "cpp", ".hpp": "cpp",
+    ".cs": "csharp", ".php": "php", ".rb": "ruby", ".swift": "swift",
+    ".html": "html", ".css": "css", ".scss": "scss",
+    ".json": "json", ".yml": "yaml", ".yaml": "yaml", ".toml": "toml",
+    ".md": "markdown", ".sh": "shell", ".sql": "sql",
+}
+
 _DECL_PATTERN = re.compile(
     r"^\s*(?:export\s+(?:default\s+)?)?"
     r"(?:async\s+)?"
@@ -27,6 +38,19 @@ _SYMBOL_EXTRACT = re.compile(
 )
 
 
+def detect_language(path: str) -> str:
+    ext = os.path.splitext(path)[1].lower()
+    return LANGUAGE_MAP.get(ext, "text")
+
+
+def _infer_chunk_type(content: str, symbols: list[str]) -> str:
+    if re.search(r"^\s*(?:export\s+)?class\b", content, re.MULTILINE):
+        return "class"
+    if symbols or re.search(r"^\s*(?:async\s+)?(?:def|function|func|fn)\b", content, re.MULTILINE):
+        return "function"
+    return "module"
+
+
 def _format_chunk(
     path: str,
     content: str,
@@ -34,18 +58,33 @@ def _format_chunk(
     end_line: int,
     symbols: list[str] | None = None,
     sha: str = "",
+    repo_name: str = "",
+    chunk_type: str | None = None,
 ) -> dict:
-    """Build a normalized chunk dictionary with rich text for embedding."""
+    """Build a metadata-rich chunk with a contextual retrieval header."""
     symbols = symbols or []
-    sym_header = f"Symbols: {', '.join(symbols)}\n" if symbols else ""
+    language = detect_language(path)
+    ctype = chunk_type or _infer_chunk_type(content, symbols)
+
+    ctx_parts = []
+    if repo_name:
+        ctx_parts.append(f"Repository: {repo_name}")
+    ctx_parts.append(f"Language: {language}")
+    ctx_parts.append(f"File: {path} (L{start_line}-{end_line})")
+    header = " | ".join(ctx_parts)
+    sym_header = f"\nSymbols: {', '.join(symbols)}" if symbols else ""
+
     return {
+        "repo": repo_name,
         "path": path,
+        "language": language,
+        "chunk_type": ctype,
         "sha": sha,
         "content": content,
         "symbols": symbols,
         "start_line": start_line,
         "end_line": end_line,
-        "text": f"File: {path} (L{start_line}-{end_line})\n{sym_header}\n{content}",
+        "text": f"{header}{sym_header}\n\n{content}",
     }
 
 
@@ -57,6 +96,7 @@ def _chunk_lines(
     overlap_lines: int = 15,
     symbols: list[str] | None = None,
     sha: str = "",
+    repo_name: str = "",
 ) -> list[dict]:
     """Fallback line-based overlapping chunker."""
     chunks: list[dict] = []
@@ -72,7 +112,7 @@ def _chunk_lines(
             chunk_text = "\n".join(current)
             end_line = start_offset + idx
             chunks.append(
-                _format_chunk(path, chunk_text, chunk_start, end_line, symbols, sha)
+                _format_chunk(path, chunk_text, chunk_start, end_line, symbols, sha, repo_name)
             )
             overlap = current[-overlap_lines:] if overlap_lines > 0 else []
             current = list(overlap)
@@ -84,14 +124,14 @@ def _chunk_lines(
         if chunk_text.strip():
             end_line = start_offset + len(lines) - 1
             chunks.append(
-                _format_chunk(path, chunk_text, chunk_start, end_line, symbols, sha)
+                _format_chunk(path, chunk_text, chunk_start, end_line, symbols, sha, repo_name)
             )
 
     return chunks
 
 
 def _chunk_python_ast(
-    path: str, content: str, max_chars: int = 4000, sha: str = ""
+    path: str, content: str, max_chars: int = 4000, sha: str = "", repo_name: str = ""
 ) -> list[dict] | None:
     """Parse Python source using ast and group top-level defs/classes cleanly."""
     try:
@@ -103,7 +143,6 @@ def _chunk_python_ast(
     if not lines:
         return []
 
-    # Collect top-level AST nodes with line spans
     blocks: list[tuple[int, int, list[str]]] = []
     covered_until = 0
 
@@ -113,13 +152,11 @@ def _chunk_python_ast(
         if start is None or end is None:
             continue
 
-        # Include leading decorators if present
         if hasattr(node, "decorator_list") and node.decorator_list:
             dec_starts = [d.lineno for d in node.decorator_list if hasattr(d, "lineno")]
             if dec_starts:
                 start = min(start, min(dec_starts))
 
-        # Capture any module-level gap (imports, constants, comments) before this node
         if start - 1 > covered_until:
             gap_text = "\n".join(lines[covered_until : start - 1])
             if gap_text.strip():
@@ -144,7 +181,6 @@ def _chunk_python_ast(
     if not blocks:
         return None
 
-    # Merge small adjacent blocks up to max_chars so we don't emit tiny 2-line chunks
     chunks: list[dict] = []
     buf_lines: list[str] = []
     buf_syms: list[str] = []
@@ -162,12 +198,12 @@ def _chunk_python_ast(
                 chunks.extend(
                     _chunk_lines(
                         path, buf_lines, buf_start, max_chars=max_chars,
-                        symbols=buf_syms, sha=sha,
+                        symbols=buf_syms, sha=sha, repo_name=repo_name,
                     )
                 )
             else:
                 chunks.append(
-                    _format_chunk(path, text, buf_start, buf_end, buf_syms, sha)
+                    _format_chunk(path, text, buf_start, buf_end, buf_syms, sha, repo_name)
                 )
         buf_lines = []
         buf_syms = []
@@ -195,7 +231,6 @@ def _chunk_python_ast(
 
 
 def _extract_symbols(lines: list[str]) -> list[str]:
-    """Extract function/class/type names from declaration lines."""
     syms: list[str] = []
     for line in lines:
         m = _SYMBOL_EXTRACT.search(line)
@@ -207,14 +242,13 @@ def _extract_symbols(lines: list[str]) -> list[str]:
 
 
 def _chunk_structural(
-    path: str, content: str, max_chars: int = 4000, sha: str = ""
+    path: str, content: str, max_chars: int = 4000, sha: str = "", repo_name: str = ""
 ) -> list[dict]:
     """Brace/declaration-aware chunker for JS/TS/Go/Java/Rust/C-family files."""
     lines = content.splitlines()
     if not lines:
         return []
 
-    # Split at top-level (brace_depth == 0) declaration boundaries
     boundaries: list[int] = [0]
     brace_depth = 0
 
@@ -227,9 +261,10 @@ def _chunk_structural(
 
     if len(boundaries) <= 1:
         syms = _extract_symbols(lines)
-        return _chunk_lines(path, lines, 1, max_chars=max_chars, symbols=syms, sha=sha)
+        return _chunk_lines(
+            path, lines, 1, max_chars=max_chars, symbols=syms, sha=sha, repo_name=repo_name
+        )
 
-    # Build raw segments from boundaries and merge small adjacent segments
     segments: list[tuple[int, int]] = []
     for idx, b_start in enumerate(boundaries):
         b_end = boundaries[idx + 1] if idx + 1 < len(boundaries) else len(lines)
@@ -250,12 +285,12 @@ def _chunk_structural(
             chunks.extend(
                 _chunk_lines(
                     path, seg_lines, s_idx + 1, max_chars=max_chars,
-                    symbols=syms, sha=sha,
+                    symbols=syms, sha=sha, repo_name=repo_name,
                 )
             )
         else:
             chunks.append(
-                _format_chunk(path, text, s_idx + 1, e_idx, syms, sha)
+                _format_chunk(path, text, s_idx + 1, e_idx, syms, sha, repo_name)
             )
 
     for s_idx, e_idx in segments[1:]:
@@ -272,7 +307,7 @@ def _chunk_structural(
 
 
 def chunk_file(
-    path: str, content: str, max_chars: int = 4000, sha: str = ""
+    path: str, content: str, max_chars: int = 4000, sha: str = "", repo_name: str = ""
 ) -> list[dict]:
     """Chunk a file using AST (Python), structural parsing (JS/TS/etc.), or line overlap."""
     if not content or not content.strip():
@@ -280,11 +315,17 @@ def chunk_file(
 
     ext = os.path.splitext(path)[1].lower()
     if ext == ".py":
-        ast_chunks = _chunk_python_ast(path, content, max_chars=max_chars, sha=sha)
+        ast_chunks = _chunk_python_ast(
+            path, content, max_chars=max_chars, sha=sha, repo_name=repo_name
+        )
         if ast_chunks is not None:
             return ast_chunks
 
     if ext in STRUCTURAL_EXTENSIONS:
-        return _chunk_structural(path, content, max_chars=max_chars, sha=sha)
+        return _chunk_structural(
+            path, content, max_chars=max_chars, sha=sha, repo_name=repo_name
+        )
 
-    return _chunk_lines(path, content.splitlines(), 1, max_chars=max_chars, sha=sha)
+    return _chunk_lines(
+        path, content.splitlines(), 1, max_chars=max_chars, sha=sha, repo_name=repo_name
+    )

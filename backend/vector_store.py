@@ -115,11 +115,13 @@ class RepoVectorStore:
         self.bm25.build(texts)
         print(f"[VectorStore] Hybrid index ready: {self.index.ntotal} vectors + BM25")
 
-    def build(self, files: list[dict]) -> None:
+    def build(self, files: list[dict], repo_name: str = "") -> None:
         """Chunk all files (AST/structural), embed them, and build hybrid index."""
         chunks: list[dict] = []
         for f in files:
-            chunks.extend(chunk_file(f["path"], f["content"], sha=f.get("sha", "")))
+            chunks.extend(
+                chunk_file(f["path"], f["content"], sha=f.get("sha", ""), repo_name=repo_name)
+            )
 
         print(f"[VectorStore] Created {len(chunks)} AST/structural chunks from {len(files)} files")
         if not chunks:
@@ -186,7 +188,7 @@ class RepoVectorStore:
         if self.index is None or self.index.ntotal == 0:
             return []
 
-        pool_k = min(20, self.index.ntotal)
+        pool_k = min(30, self.index.ntotal)
 
         # 1. Dense search (FAISS)
         q_emb = embed_query(query)

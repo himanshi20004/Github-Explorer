@@ -1,4 +1,5 @@
 import os
+import re
 
 import faiss
 import numpy as np
@@ -7,7 +8,31 @@ from bm25 import BM25Index, tokenize_code
 from chunker import chunk_file
 from embedder import EMBED_DIM, client as cohere_client, embed_query, embed_texts
 
-# Optional Cohere API rerank (disabled by default to preserve free-tier quota)
+_CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\s*\(")
+_CALL_STOPWORDS = {
+    "if", "for", "while", "switch", "catch", "return", "print", "len", "str",
+    "int", "float", "bool", "list", "dict", "set", "tuple", "range", "min",
+    "max", "sum", "any", "all", "isinstance", "getattr", "setattr", "open",
+    "super", "type", "enumerate", "zip", "sorted", "json", "require", "console",
+    "fetch", "alert", "confirm", "document", "window", "Math", "Object", "Array",
+}
+_FLOW_HINT_RE = re.compile(
+    r"\b(flow|end[- ]to[- ]end|trace|pipeline|architecture|how does|request|lifecycle|call)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_called_symbols(chunks: list[dict], limit: int = 8) -> list[str]:
+    """Extract function/method names called inside the top retrieved chunks."""
+    found: list[str] = []
+    for ch in chunks:
+        for m in _CALL_RE.finditer(ch.get("content", "")):
+            name = m.group(1)
+            if name not in _CALL_STOPWORDS and name not in found:
+                found.append(name)
+                if len(found) >= limit:
+                    return found
+    return found
 ENABLE_COHERE_RERANK = os.getenv("ENABLE_COHERE_RERANK", "false").lower() == "true"
 
 
@@ -144,13 +169,35 @@ class RepoVectorStore:
         # 5. Diversity filter: at most 3 chunks from the same file
         results: list[dict] = []
         seen_paths: dict[str, int] = {}
+        seen_indices: set[int] = set()
         for idx, score in ranked:
             chunk = self.chunks[idx]
             count = seen_paths.get(chunk["path"], 0)
             if count < 3:
                 seen_paths[chunk["path"]] = count + 1
+                seen_indices.add(idx)
                 results.append({**chunk, "score": float(score)})
             if len(results) >= k:
                 break
+
+        # 6. Multi-hop code tracing (0 extra API calls): for flow/architecture questions,
+        # extract called functions from top-4 chunks and pull up to 2 missing callee definitions via BM25.
+        if results and _FLOW_HINT_RE.search(query):
+            called = _extract_called_symbols(results[:4], limit=8)
+            if called:
+                hop2_hits = self.bm25.search(" ".join(called), k=10)
+                added = 0
+                for idx, h_score in hop2_hits:
+                    if idx in seen_indices:
+                        continue
+                    chunk = self.chunks[idx]
+                    count = seen_paths.get(chunk["path"], 0)
+                    if count < 3 and any(s in called for s in chunk.get("symbols", [])):
+                        seen_paths[chunk["path"]] = count + 1
+                        seen_indices.add(idx)
+                        results.append({**chunk, "score": float(h_score)})
+                        added += 1
+                        if added >= 2:
+                            break
 
         return results

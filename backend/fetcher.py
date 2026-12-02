@@ -243,13 +243,19 @@ def get_repo_manifest(
 
 
 def fetch_selected_blobs(
-    owner: str, repo: str, branch: str, blobs: list[dict]
+    owner: str,
+    repo: str,
+    branch: str,
+    blobs: list[dict],
+    progress_cb=None,
 ) -> list[dict]:
     """Download only the specified blobs in parallel."""
     if not blobs:
         return []
 
     files: list[dict] = []
+    total = len(blobs)
+    completed = 0
 
     def fetch_one(item: dict) -> dict | None:
         path = item["path"]
@@ -262,10 +268,13 @@ def fetch_selected_blobs(
     with ThreadPoolExecutor(max_workers=10) as pool:
         futures = {pool.submit(fetch_one, item): item for item in blobs}
         for future in as_completed(futures):
+            completed += 1
             result = future.result()
             if result:
                 files.append(result)
                 print(f"[Fetcher] ✓ {result['path']}")
+            if progress_cb and (completed % 5 == 0 or completed == total):
+                progress_cb(completed, total)
 
     files.sort(key=lambda f: f["path"])
     return files

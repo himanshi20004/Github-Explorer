@@ -52,14 +52,15 @@ def rewrite_query_with_history(question: str, history: list[dict] | None) -> str
         return question
 
 
-def answer_question(
+def _prepare_question_payload(
     question: str,
     vector_store: RepoVectorStore,
     repo_summary: str,
     owner: str,
     repo: str,
     history: list[dict] | None = None,
-) -> dict:
+) -> tuple[list[dict], list[dict], str]:
+    """Shared retrieval + prompt assembly for both sync and streaming Q&A."""
     search_query = rewrite_query_with_history(question, history)
     chunks = vector_store.search(search_query, k=8)
 
@@ -119,7 +120,20 @@ ADAPTIVE FORMATTING RULES:
         "Answer clearly in markdown now."
     )
     messages.append({"role": "user", "content": user_prompt})
+    return messages, sources, search_query
 
+
+def answer_question(
+    question: str,
+    vector_store: RepoVectorStore,
+    repo_summary: str,
+    owner: str,
+    repo: str,
+    history: list[dict] | None = None,
+) -> dict:
+    messages, sources, search_query = _prepare_question_payload(
+        question, vector_store, repo_summary, owner, repo, history
+    )
     response = groq_client.chat.completions.create(
         model=MODEL,
         messages=messages,
@@ -135,6 +149,42 @@ ADAPTIVE FORMATTING RULES:
         "sources": sources,
         "rewritten_query": search_query if search_query != question else None,
     }
+
+
+def answer_question_stream(
+    question: str,
+    vector_store: RepoVectorStore,
+    repo_summary: str,
+    owner: str,
+    repo: str,
+    history: list[dict] | None = None,
+):
+    """Yield streaming events: ('sources', ...), ('token', str), ('done', str)."""
+    messages, sources, search_query = _prepare_question_payload(
+        question, vector_store, repo_summary, owner, repo, history
+    )
+    yield ("sources", {
+        "sources": sources,
+        "rewritten_query": search_query if search_query != question else None,
+    })
+
+    stream = groq_client.chat.completions.create(
+        model=MODEL,
+        messages=messages,
+        temperature=0.1,
+        max_tokens=2000,
+        reasoning_effort="low",
+        stream=True,
+    )
+    full_text = []
+    for chunk in stream:
+        delta = chunk.choices[0].delta.content if chunk.choices else None
+        if delta:
+            full_text.append(delta)
+            yield ("token", delta)
+
+    cleaned = _clean_answer("".join(full_text))
+    yield ("done", cleaned)
 
 
 def generate_repo_summary(files: list[dict], owner: str, repo: str) -> str:

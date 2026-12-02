@@ -1,5 +1,8 @@
 import base64
 import os
+import random
+import re
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urlparse
 
@@ -26,36 +29,97 @@ IGNORE_DIRS = {
 MAX_FILE_SIZE = 150_000   # 150 KB per file
 MAX_FILES = 200           # index up to 200 files
 
+_VALID_SEGMENT = re.compile(r"^[A-Za-z0-9._-]+$")
+_ALLOWED_HOSTS = {"github.com", "www.github.com"}
 
-def parse_github_url(url: str) -> tuple[str, str]:
-    """Extract owner and repo from GitHub URL (supports /tree/branch and .git)."""
-    url = url.rstrip("/")
-    path = urlparse(url).path.strip("/")
-    parts = path.split("/")
+
+class RepoNotFoundError(Exception):
+    """Raised when a GitHub repository or branch does not exist (HTTP 404)."""
+
+
+class GitHubRateLimitError(Exception):
+    """Raised when GitHub API rate limits are exhausted (HTTP 403/429)."""
+
+
+def parse_github_url(url: str, branch: str | None = None) -> tuple[str, str, str | None]:
+    """Validate GitHub URL (SSRF-safe) and extract (owner, repo, branch_override)."""
+    parsed = urlparse(url.strip())
+    if parsed.scheme != "https":
+        raise ValueError("Only https://github.com URLs are allowed")
+    if parsed.netloc.lower() not in _ALLOWED_HOSTS:
+        raise ValueError("Host must be github.com")
+
+    parts = [p for p in parsed.path.strip("/").split("/") if p]
     if len(parts) < 2:
         raise ValueError("Invalid GitHub URL — expected https://github.com/owner/repo")
+
     owner, repo = parts[0], parts[1].removesuffix(".git")
-    return owner, repo
+    if not _VALID_SEGMENT.match(owner) or not _VALID_SEGMENT.match(repo):
+        raise ValueError("Invalid GitHub owner or repository name")
+
+    # Support URLs like https://github.com/owner/repo/tree/feature-branch
+    url_branch = None
+    if len(parts) >= 4 and parts[2] == "tree":
+        url_branch = "/".join(parts[3:])
+
+    selected_branch = (branch or "").strip() or url_branch
+    return owner, repo, selected_branch
 
 
-def _repo_metadata(owner: str, repo: str) -> tuple[str, str]:
-    """Get default branch name and its latest commit/tree SHA."""
-    url = f"https://api.github.com/repos/{owner}/{repo}"
-    resp = requests.get(url, headers=HEADERS, timeout=15)
-    resp.raise_for_status()
-    branch = resp.json().get("default_branch", "main")
+def _github_get(url: str, timeout: int = 15, max_retries: int = 3) -> requests.Response:
+    """Perform a GET request to GitHub with rate-limit backoff and error mapping."""
+    for attempt in range(1, max_retries + 1):
+        resp = requests.get(url, headers=HEADERS, timeout=timeout)
+
+        if resp.status_code == 404:
+            raise RepoNotFoundError(f"GitHub resource not found: {url}")
+
+        is_rate_limit = resp.status_code == 429 or (
+            resp.status_code == 403
+            and (
+                resp.headers.get("X-RateLimit-Remaining") == "0"
+                or "rate limit" in resp.text.lower()
+            )
+        )
+        if is_rate_limit:
+            if attempt == max_retries:
+                raise GitHubRateLimitError(
+                    "GitHub API rate limit exceeded. Add a GITHUB_TOKEN or try again later."
+                )
+            retry_after = resp.headers.get("Retry-After")
+            if retry_after and retry_after.isdigit():
+                wait = min(int(retry_after), 15)
+            else:
+                wait = min((2 ** attempt) + random.uniform(0.1, 0.8), 15.0)
+            print(f"[Fetcher] GitHub rate limited ({resp.status_code}) — waiting {wait:.1f}s")
+            time.sleep(wait)
+            continue
+
+        resp.raise_for_status()
+        return resp
+
+    raise GitHubRateLimitError("GitHub request failed after retries")
+
+
+def _repo_metadata(owner: str, repo: str, branch_override: str | None = None) -> tuple[str, str]:
+    """Get target branch name and its latest commit SHA."""
+    if branch_override:
+        branch = branch_override
+    else:
+        url = f"https://api.github.com/repos/{owner}/{repo}"
+        resp = _github_get(url, timeout=15)
+        branch = resp.json().get("default_branch", "main")
 
     ref_url = f"https://api.github.com/repos/{owner}/{repo}/commits/{branch}"
-    ref_resp = requests.get(ref_url, headers=HEADERS, timeout=15)
-    commit_sha = ref_resp.json().get("sha", branch) if ref_resp.status_code == 200 else branch
+    ref_resp = _github_get(ref_url, timeout=15)
+    commit_sha = ref_resp.json().get("sha", branch)
     return branch, commit_sha
 
 
 def fetch_repo_tree(owner: str, repo: str, branch: str) -> list[dict]:
     """Fetch the full recursive file tree using the Git Trees API."""
     api_url = f"https://api.github.com/repos/{owner}/{repo}/git/trees/{branch}?recursive=1"
-    resp = requests.get(api_url, headers=HEADERS, timeout=30)
-    resp.raise_for_status()
+    resp = _github_get(api_url, timeout=30)
     data = resp.json()
     if data.get("truncated"):
         print("[Fetcher] ⚠ Tree was truncated by GitHub — large repo, partial index.")
@@ -83,6 +147,54 @@ def should_include_file(path: str, size: int) -> bool:
     return True
 
 
+def file_priority_score(path: str, size: int) -> tuple[int, int]:
+    """Rank files by architectural importance (lower tuple = higher priority).
+
+    Tiers:
+      0: README, dependency manifests, Dockerfile
+      1: Entry points & root configs
+      2: Core source directories (src/, backend/, app/, lib/, core/, api/)
+      3: General source & docs
+      4: Tests, fixtures, mocks
+    """
+    lower = path.lower()
+    basename = lower.rsplit("/", 1)[-1]
+    parts = lower.split("/")
+
+    # Tier 4: Tests & mocks always lowest priority
+    if (
+        any(p in {"test", "tests", "__tests__", "spec", "specs", "fixtures", "mocks"} for p in parts[:-1])
+        or basename.startswith("test_")
+        or ".test." in basename
+        or ".spec." in basename
+        or basename.endswith("_test.py")
+        or basename.endswith("_test.go")
+    ):
+        return (4, size)
+
+    # Tier 0: Docs & dependency manifests
+    if basename.startswith("readme") or basename in {
+        "package.json", "pyproject.toml", "requirements.txt", "setup.py",
+        "cargo.toml", "go.mod", "pom.xml", "build.gradle", "dockerfile",
+        "docker-compose.yml", "docker-compose.yaml",
+    }:
+        return (0, size)
+
+    # Tier 1: Entry points & configs
+    if basename in {
+        "app.py", "main.py", "server.py", "manage.py", "wsgi.py", "asgi.py",
+        "index.js", "index.ts", "main.js", "main.ts", "app.jsx", "app.tsx",
+        "main.go", "lib.rs", "main.rs",
+    }:
+        return (1, size)
+
+    # Tier 2: Core source folders
+    if any(p in {"src", "backend", "frontend", "app", "lib", "core", "api", "routes", "services"} for p in parts[:-1]):
+        return (2, size)
+
+    return (3, size)
+
+
 def _fetch_raw(owner: str, repo: str, branch: str, path: str, sha: str) -> str | None:
     """Fetch raw file content via raw.githubusercontent.com with blob SHA fallback."""
     raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{path}"
@@ -106,26 +218,28 @@ def _fetch_raw(owner: str, repo: str, branch: str, path: str, sha: str) -> str |
     return None
 
 
-def get_repo_manifest(github_url: str) -> tuple[str, str, str, str, list[dict]]:
-    """Return (owner, repo, branch, commit_sha, candidate_blobs) without downloading contents."""
-    owner, repo = parse_github_url(github_url)
+def get_repo_manifest(
+    github_url: str, branch: str | None = None
+) -> tuple[str, str, str, str, list[dict]]:
+    """Return (owner, repo, branch, commit_sha, prioritized_blobs) without downloading contents."""
+    owner, repo, branch_override = parse_github_url(github_url, branch=branch)
     print(f"[Fetcher] Fetching manifest for {owner}/{repo}…")
-    branch, commit_sha = _repo_metadata(owner, repo)
-    tree = fetch_repo_tree(owner, repo, branch)
+    resolved_branch, commit_sha = _repo_metadata(owner, repo, branch_override=branch_override)
+    tree = fetch_repo_tree(owner, repo, resolved_branch)
 
     blobs = [item for item in tree if item.get("type") == "blob"]
     text_blobs = [
         b for b in blobs
         if should_include_file(b["path"], b.get("size", 0))
     ]
-    text_blobs.sort(key=lambda b: b.get("size", 0))
+    text_blobs.sort(key=lambda b: file_priority_score(b["path"], b.get("size", 0)))
     capped = text_blobs[:MAX_FILES]
 
     print(
         f"[Fetcher] {len(text_blobs)} candidate files (from {len(blobs)} total); "
-        f"manifest capped at {len(capped)} (commit {commit_sha[:7]})"
+        f"prioritized top {len(capped)} on branch '{resolved_branch}' ({commit_sha[:7]})"
     )
-    return owner, repo, branch, commit_sha, capped
+    return owner, repo, resolved_branch, commit_sha, capped
 
 
 def fetch_selected_blobs(
@@ -157,9 +271,9 @@ def fetch_selected_blobs(
     return files
 
 
-def fetch_repo_files(github_url: str) -> tuple[list[dict], str, str]:
-    """Convenience wrapper: fetch all candidate files from a GitHub repo."""
-    owner, repo, branch, _commit_sha, capped = get_repo_manifest(github_url)
-    files = fetch_selected_blobs(owner, repo, branch, capped)
+def fetch_repo_files(github_url: str, branch: str | None = None) -> tuple[list[dict], str, str]:
+    """Convenience wrapper: fetch prioritized files from a GitHub repo."""
+    owner, repo, resolved_branch, _commit_sha, capped = get_repo_manifest(github_url, branch=branch)
+    files = fetch_selected_blobs(owner, repo, resolved_branch, capped)
     print(f"[Fetcher] Loaded {len(files)} files total")
     return files, owner, repo

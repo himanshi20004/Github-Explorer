@@ -31,7 +31,8 @@ renderer.code = function (code, lang) {
   const rawLang = (typeof code === "object" ? code.lang : lang) || "";
 
   if (rawLang.toLowerCase() === "mermaid") {
-    return `<div class="mermaid-block"><div class="mermaid">${escHtml(rawCode)}</div></div>`;
+    const sanitized = sanitizeMermaid(rawCode);
+    return `<div class="mermaid-block" data-mermaid="${escHtml(sanitized)}"><div class="mermaid">${escHtml(sanitized)}</div></div>`;
   }
 
   const language = rawLang && hljs.getLanguage(rawLang) ? rawLang : "plaintext";
@@ -286,15 +287,45 @@ function addAIMessage(text, sources) {
 
   msgs.appendChild(el);
 
-  // Render any Mermaid architecture diagrams
+  // Render any Mermaid architecture diagrams with graceful fallback on syntax errors
   if (window.mermaid) {
-    const mermaidNodes = el.querySelectorAll(".mermaid");
-    if (mermaidNodes.length) {
-      mermaid.run({ nodes: mermaidNodes }).catch(() => {});
-    }
+    renderMermaidBlocks(el);
   }
 
   scrollChat();
+}
+
+function sanitizeMermaid(code) {
+  // Quote unquoted [...] labels that contain parentheses, slashes, colons, or dots
+  return code
+    .replace(/\r\n/g, "\n")
+    .replace(/([A-Za-z0-9_]+)\[([^\]"\n]+)\]/g, (_, id, label) => {
+      const clean = label.replace(/"/g, "'").trim();
+      return `${id}["${clean}"]`;
+    })
+    .trim();
+}
+
+async function renderMermaidBlocks(container) {
+  const blocks = container.querySelectorAll(".mermaid-block");
+  for (const block of blocks) {
+    const node = block.querySelector(".mermaid");
+    if (!node) continue;
+    const code = block.getAttribute("data-mermaid") || node.textContent || "";
+    try {
+      await mermaid.parse(code);
+      await mermaid.run({ nodes: [node] });
+    } catch {
+      // Fallback: show clean code block instead of Mermaid's bomb error SVG
+      block.outerHTML = `<div class="code-block">
+        <div class="code-header">
+          <span class="code-lang">mermaid (diagram preview unavailable)</span>
+          <button class="copy-btn" onclick="copyCode(this)" title="Copy code">Copy</button>
+        </div>
+        <pre><code class="hljs language-plaintext">${escHtml(code)}</code></pre>
+      </div>`;
+    }
+  }
 }
 
 function addSysMsg(text) {

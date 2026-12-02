@@ -103,7 +103,7 @@ ADAPTIVE FORMATTING RULES:
 - Output ONLY the final answer in clean markdown. Zero thinking or meta-commentary.
 - Tailor the structure to the question:
   * For file/folder structure questions: render a clean directory tree code block using └──, ├──, │.
-  * For architecture or request/data-flow questions: include a concise `mermaid` flowchart (`flowchart TD` or `flowchart LR`) inside a ```mermaid code block, followed by a brief step-by-step explanation.
+  * For architecture or request/data-flow questions: include a concise `mermaid` flowchart (`flowchart TD` or `flowchart LR`) inside a ```mermaid code block, followed by a brief step-by-step explanation. Always quote Mermaid node labels containing parentheses, slashes, or colons (e.g., `A["loadRepo() /api/load"]`), and use simple alphanumeric node IDs.
   * For general "how does X work" questions: use `## Overview`, `## How It Works`, and `## Key Files` (with a markdown table).
   * For specific symbol/lookup questions: give a direct, concise answer with the exact file, line numbers, and code snippet.
 - Use `inline code` for all file names, function names, classes, and variables."""

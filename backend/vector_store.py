@@ -43,25 +43,35 @@ class RepoVectorStore:
         self.chunks: list[dict] = []
         self.embeddings: np.ndarray | None = None
 
-    def build_from_parts(self, chunks: list[dict], embeddings: np.ndarray) -> None:
-        """Assemble FAISS + BM25 indices from precomputed chunks and embeddings."""
+    def build_from_parts(self, chunks: list[dict], embeddings: np.ndarray | None) -> None:
+        """Assemble FAISS + BM25 indices (or BM25-only if embeddings are unavailable)."""
         self.chunks = chunks
         if len(chunks) == 0:
             self.index = None
-            self.embeddings = np.zeros((0, EMBED_DIM), dtype="float32")
+            self.embeddings = None
             self.bm25.build([])
             return
 
-        emb = np.array(embeddings, dtype="float32", copy=True)
-        faiss.normalize_L2(emb)
-        self.embeddings = emb
-
-        self.index = faiss.IndexFlatIP(EMBED_DIM)
-        self.index.add(self.embeddings)
-
         texts = [c["text"] for c in self.chunks]
         self.bm25.build(texts)
-        print(f"[VectorStore] Hybrid index ready: {self.index.ntotal} vectors + BM25")
+
+        if (
+            embeddings is not None
+            and len(embeddings) == len(chunks)
+            and embeddings.ndim == 2
+            and embeddings.shape[1] > 0
+            and np.any(embeddings)
+        ):
+            emb = np.array(embeddings, dtype="float32", copy=True)
+            faiss.normalize_L2(emb)
+            self.embeddings = emb
+            self.index = faiss.IndexFlatIP(emb.shape[1])
+            self.index.add(self.embeddings)
+            print(f"[VectorStore] Hybrid index ready: {self.index.ntotal} vectors + BM25")
+        else:
+            self.index = None
+            self.embeddings = None
+            print(f"[VectorStore] BM25-only fallback ready: {len(chunks)} chunks")
 
     def build(self, files: list[dict], repo_name: str = "") -> None:
         """Chunk all files (AST/structural), embed them, and build hybrid index."""
@@ -73,11 +83,11 @@ class RepoVectorStore:
 
         print(f"[VectorStore] Created {len(chunks)} AST/structural chunks from {len(files)} files")
         if not chunks:
-            self.build_from_parts([], np.zeros((0, EMBED_DIM), dtype="float32"))
+            self.build_from_parts([], None)
             return
 
         texts = [c["text"] for c in chunks]
-        print("[VectorStore] Embedding chunks with Cohere…")
+        print("[VectorStore] Embedding chunks…")
         embeddings = embed_texts(texts)
         self.build_from_parts(chunks, embeddings)
 
@@ -132,21 +142,25 @@ class RepoVectorStore:
             return None
 
     def search(self, query: str, k: int = 8) -> list[dict]:
-        """Hybrid search (FAISS dense + BM25 sparse + RRF + reranking + file diversity)."""
-        if self.index is None or self.index.ntotal == 0:
+        """Hybrid search (FAISS dense + BM25 sparse + RRF + reranking + multi-hop),
+        with graceful BM25-only degradation if embeddings are unavailable."""
+        if not self.chunks:
             return []
 
-        pool_k = min(30, self.index.ntotal)
+        pool_k = min(30, len(self.chunks))
 
-        # 1. Dense search (FAISS)
-        q_emb = embed_query(query)
-        faiss.normalize_L2(q_emb)
-        distances, indices = self.index.search(q_emb, pool_k)
-        dense_ranks: list[int] = [
-            int(idx) for idx in indices[0] if 0 <= idx < len(self.chunks)
-        ]
+        # 1. Dense search (FAISS, optional if embeddings are available)
+        dense_ranks: list[int] = []
+        if self.index is not None and self.index.ntotal > 0:
+            q_emb = embed_query(query)
+            if q_emb is not None and q_emb.shape[1] == self.index.d:
+                faiss.normalize_L2(q_emb)
+                _distances, indices = self.index.search(q_emb, min(pool_k, self.index.ntotal))
+                dense_ranks = [
+                    int(idx) for idx in indices[0] if 0 <= idx < len(self.chunks)
+                ]
 
-        # 2. Sparse search (BM25)
+        # 2. Sparse search (BM25 — always available)
         sparse_hits = self.bm25.search(query, k=pool_k)
         sparse_ranks: list[int] = [idx for idx, _ in sparse_hits]
 

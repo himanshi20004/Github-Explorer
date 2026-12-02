@@ -5,7 +5,37 @@ from vector_store import RepoVectorStore
 
 groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 
-MODEL = "openai/gpt-oss-120b"
+FALLBACK_MODELS = [
+    "openai/gpt-oss-120b",
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-20b",
+]
+
+
+def _call_groq_with_fallback(
+    messages: list[dict],
+    temperature: float = 0.1,
+    max_tokens: int = 2000,
+    stream: bool = False,
+):
+    """Try Groq models in priority order, falling back on rate-limit or 404 errors."""
+    last_err = None
+    for model_id in FALLBACK_MODELS:
+        kwargs = {
+            "model": model_id,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": stream,
+        }
+        if "gpt-oss" in model_id:
+            kwargs["reasoning_effort"] = "low"
+        try:
+            return groq_client.chat.completions.create(**kwargs)
+        except Exception as e:
+            last_err = e
+            print(f"[Agent] Model {model_id} failed ({e}); trying next fallback…")
+    raise last_err
 
 
 def _is_out_of_scope(text: str) -> bool:
@@ -48,12 +78,10 @@ def rewrite_query_with_history(question: str, history: list[dict] | None) -> str
         f"Conversation:\n{hist_text}\n\nLatest question: {question}"
     )
     try:
-        resp = groq_client.chat.completions.create(
-            model=MODEL,
+        resp = _call_groq_with_fallback(
             messages=[{"role": "user", "content": prompt}],
             temperature=0.0,
             max_tokens=80,
-            reasoning_effort="low",
         )
         rewritten = (resp.choices[0].message.content or "").strip()
         return rewritten if rewritten else question
@@ -144,12 +172,10 @@ def answer_question(
     messages, sources, search_query = _prepare_question_payload(
         question, vector_store, repo_summary, owner, repo, history
     )
-    response = groq_client.chat.completions.create(
-        model=MODEL,
+    response = _call_groq_with_fallback(
         messages=messages,
         temperature=0.1,
         max_tokens=2000,
-        reasoning_effort="low",
     )
 
     raw = response.choices[0].message.content or ""
@@ -179,12 +205,10 @@ def answer_question_stream(
         "rewritten_query": search_query if search_query != question else None,
     })
 
-    stream = groq_client.chat.completions.create(
-        model=MODEL,
+    stream = _call_groq_with_fallback(
         messages=messages,
         temperature=0.1,
         max_tokens=2000,
-        reasoning_effort="low",
         stream=True,
     )
     full_text = []
@@ -229,11 +253,9 @@ Key file contents:
 Reply with ONLY 3 sentences. No preamble. No labels. Just the sentences.
 Cover: what it does, tech stack, architecture."""
 
-    response = groq_client.chat.completions.create(
-        model=MODEL,
+    response = _call_groq_with_fallback(
         messages=[{"role": "user", "content": prompt}],
         temperature=0.0,
         max_tokens=300,
-        reasoning_effort="low",
     )
     return (response.choices[0].message.content or "").strip()

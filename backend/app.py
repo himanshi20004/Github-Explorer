@@ -151,13 +151,18 @@ def _build_or_update_index(
             )
 
         if new_chunks:
-            _set_progress(sid, f"Embedding {len(new_chunks)} updated chunks…", 70, "Cohere embed-v3")
+            _set_progress(sid, f"Embedding {len(new_chunks)} updated chunks…", 70, "Generating embeddings")
             new_emb = embed_texts([c["text"] for c in new_chunks])
             all_chunks = kept_chunks + new_chunks
-            all_emb = np.vstack([kept_emb, new_emb]) if len(kept_emb) else new_emb
+            if new_emb is not None and len(kept_emb):
+                all_emb = np.vstack([kept_emb, new_emb])
+            elif new_emb is not None and not len(kept_chunks):
+                all_emb = new_emb
+            else:
+                all_emb = None
         else:
             all_chunks = kept_chunks
-            all_emb = kept_emb
+            all_emb = kept_emb if len(kept_emb) else None
 
         if not all_chunks:
             raise ValueError("No readable files found in this repository")
@@ -169,9 +174,10 @@ def _build_or_update_index(
         summary = cached["summary"] or generate_repo_summary(new_files, owner, repo)
         final_hashes = {c["path"]: c.get("sha", new_hashes.get(c["path"], "")) for c in all_chunks}
 
-        save_cached_repo(
-            owner, repo, resolved_branch, commit_sha, summary, final_hashes, all_chunks, all_emb
-        )
+        if vs.embeddings is not None:
+            save_cached_repo(
+                owner, repo, resolved_branch, commit_sha, summary, final_hashes, all_chunks, vs.embeddings
+            )
         _set_progress(sid, "Ready", 100, "Index ready")
         return vs, summary, owner, repo, resolved_branch, len(final_hashes), "incremental"
 

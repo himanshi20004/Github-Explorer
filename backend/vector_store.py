@@ -8,6 +8,12 @@ from bm25 import BM25Index, tokenize_code
 from chunker import chunk_file
 from embedder import EMBED_DIM, client as cohere_client, embed_query, embed_texts
 
+try:
+    from langsmith import traceable
+except ImportError:
+    def traceable(*args, **kwargs):
+        return lambda fn: fn
+
 _CALL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\s*\(")
 _CALL_STOPWORDS = {
     "if", "for", "while", "switch", "catch", "return", "print", "len", "str",
@@ -141,6 +147,7 @@ class RepoVectorStore:
             print(f"[VectorStore] Cohere rerank fallback to local RRF: {e}")
             return None
 
+    @traceable(name="hybrid_vector_search", run_type="retriever")
     def search(self, query: str, k: int = 8) -> list[dict]:
         """Hybrid search (FAISS dense + BM25 sparse + RRF + reranking + multi-hop),
         with graceful BM25-only degradation if embeddings are unavailable."""

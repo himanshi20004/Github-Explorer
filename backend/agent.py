@@ -3,6 +3,12 @@ import re
 from groq import Groq
 from vector_store import RepoVectorStore
 
+try:
+    from langsmith import traceable
+except ImportError:
+    def traceable(*args, **kwargs):
+        return lambda fn: fn
+
 groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 
 FALLBACK_MODELS = [
@@ -62,6 +68,7 @@ def _clean_answer(text: str) -> str:
     return text.strip()
 
 
+@traceable(name="rewrite_query_with_history")
 def rewrite_query_with_history(question: str, history: list[dict] | None) -> str:
     """Rewrite follow-up questions into standalone search queries using recent history."""
     if not history:
@@ -161,6 +168,7 @@ ADAPTIVE FORMATTING RULES:
     return messages, sources, search_query
 
 
+@traceable(name="repo_qa_agent")
 def answer_question(
     question: str,
     vector_store: RepoVectorStore,
@@ -188,6 +196,7 @@ def answer_question(
     }
 
 
+@traceable(name="repo_qa_stream")
 def answer_question_stream(
     question: str,
     vector_store: RepoVectorStore,
@@ -224,6 +233,7 @@ def answer_question_stream(
     yield ("done", {"answer": cleaned, "sources": [] if out_of_scope else sources})
 
 
+@traceable(name="generate_repo_summary")
 def generate_repo_summary(files: list[dict], owner: str, repo: str) -> str:
     """Generate a 3-sentence summary of the repository."""
     priority_files = [
